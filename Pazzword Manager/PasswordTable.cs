@@ -14,8 +14,11 @@ namespace Pazzword_Manager
 
         internal bool Created = false;
 
-        public PasswordTable() : base()
+        public PasswordTable(string folderOverride = null) : base(folderOverride)
         {
+            if (!System.IO.Directory.Exists(ProjectRootFolder))
+                return;
+
             // march 15 remove 'not null' from username (untested)
             string TableSQL = $"CREATE TABLE {TableName} ([name] VARCHAR, [url] VARCHAR, [username] VARCHAR, [password] VARCHAR," +
                               $"[group] VARCHAR, [notes] VARCHAR, [date] DATETIME NOT NULL, PRIMARY KEY ([url], [username], [date]))";

@@ -384,7 +384,9 @@ namespace Pazzword_Manager
         public static List<PasswordBean> PromptForRecoveryKeyAndDecrypt(
             IWin32Window owner,
             string fileName,
-            Func<string, List<PasswordBean>> decryptFunc)
+            Func<string, List<PasswordBean>> decryptFunc,
+            string promptText = null,
+            string okButtonText = "Import")
         {
             if (decryptFunc == null)
                 return null;
@@ -406,7 +408,9 @@ namespace Pazzword_Manager
                     Top = 16,
                     Width = 410,
                     Height = 44,
-                    Text = $"Enter the Recovery Key to decrypt \"{fileName}\":"
+                    Text = string.IsNullOrWhiteSpace(promptText)
+                        ? $"Enter the Recovery Key to decrypt \"{fileName}\":"
+                        : promptText
                 };
 
                 var txtKey = new TextBox
@@ -445,7 +449,7 @@ namespace Pazzword_Manager
                     Top = 152,
                     Width = 85,
                     Height = 30,
-                    Text = "Import"
+                    Text = string.IsNullOrWhiteSpace(okButtonText) ? "Import" : okButtonText
                 };
 
                 var btnCancel = new Button

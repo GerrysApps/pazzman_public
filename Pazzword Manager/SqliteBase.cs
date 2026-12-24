@@ -11,7 +11,8 @@ namespace Pazzword_Manager
 {
     internal class SqliteBase
     {
-        private static string projectFile = "PazzwordSafe.sqlite";
+        internal const string DefaultDatabaseFileName = "PazzwordSafe.sqlite";
+        private static string projectFile = DefaultDatabaseFileName;
         private string projectFolder = @".\";
 
         private string connStr_ = null;
@@ -34,12 +35,30 @@ namespace Pazzword_Manager
         // string currversion = "0023";
         //        string suffix = ".sqlite";
 
-        public SqliteBase()
+        public SqliteBase(string folderOverride = null)
         {
-            projectFolder = FindWorkingFolder(projectFile);
-            string path = ProjectRootFolder + projectFile;
-            if (!File.Exists(path))
-                SQLiteConnection.CreateFile(path);
+            projectFolder = !string.IsNullOrWhiteSpace(folderOverride)
+                ? EnsureTrailingSeparator(folderOverride.Trim())
+                : FindWorkingFolder(projectFile);
+            string path = Path.Combine(ProjectRootFolder, projectFile);
+            if (Directory.Exists(projectFolder))
+            {
+                if (!File.Exists(path))
+                {
+                    try
+                    {
+                        SQLiteConnection.CreateFile(path);
+                    }
+                    catch (Exception ex)
+                    {
+                        LastError = ex.Message;
+                    }
+                }
+            }
+            else
+            {
+                LastError = "Database folder not found: " + projectFolder;
+            }
             ConnectionString = path;
         }
 
@@ -63,22 +82,95 @@ namespace Pazzword_Manager
             }
             set
             {
-                connStr_ = @"Data Source=" + value + ";trusted_connection=true";
+                connStr_ = BuildConnectionString(value);
             }
+        }
+
+        internal static string BuildConnectionString(string dbPath, bool readOnly = false, bool failIfMissing = false)
+        {
+            // System.Data.SQLite requires leading \\\\ for UNC paths in Data Source
+            string dataSource = !string.IsNullOrEmpty(dbPath) && dbPath.StartsWith(@"\\", StringComparison.Ordinal)
+                ? @"\\" + dbPath
+                : dbPath;
+
+            var csb = new SQLiteConnectionStringBuilder
+            {
+                DataSource = dataSource,
+                ReadOnly = readOnly,
+                FailIfMissing = failIfMissing,
+                Pooling = false
+            };
+            return csb.ConnectionString;
+        }
+
+        internal static string EnsureTrailingSeparator(string folder)
+        {
+            if (string.IsNullOrEmpty(folder))
+                return folder;
+            return folder.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                || folder.EndsWith(Path.AltDirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? folder
+                : folder + Path.DirectorySeparatorChar;
+        }
+
+        internal static string NormalizeFolderPath(string folder)
+        {
+            if (string.IsNullOrWhiteSpace(folder))
+                return string.Empty;
+            try
+            {
+                string full = Path.GetFullPath(folder.Trim());
+                return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                return folder.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+        }
+
+        internal static bool PathsEqual(string folderA, string folderB)
+        {
+            return string.Equals(NormalizeFolderPath(folderA), NormalizeFolderPath(folderB), StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string GetDefaultLocalFolder(string project = null)
+        {
+            if (project == null)
+                project = projectFile;
+            string exeDir = AppContext.BaseDirectory;
+            if (!string.IsNullOrWhiteSpace(exeDir) && Utility.CanWriteToFolder(exeDir))
+                return EnsureTrailingSeparator(exeDir);
+            if (Utility.CanWriteToCurrentFolder())
+                return EnsureTrailingSeparator(Path.GetFullPath(@".\"));
+            string projectFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "OrangeSoftware.net",
+                project);
+            if (!Directory.Exists(projectFolder))
+                Directory.CreateDirectory(projectFolder);
+            return EnsureTrailingSeparator(projectFolder);
         }
 
         internal static string FindWorkingFolder(string project = null)
         {
-            //string projectFolder = @".\";
-            //string projectFile = "PazzwordSafe.sqlite";
-            if (project == null)
-                project = projectFile;
-            if (Utility.CanWriteToCurrentFolder())
-                return @".\";
-            string projectFolder = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData) + @"\OrangeSoftware.net\" + project + @"\";
-            if (!Directory.Exists(projectFolder))
-                Directory.CreateDirectory(projectFolder);
-            return projectFolder;
+            string configured = Reggy.GetDatabaseFolder();
+            if (!string.IsNullOrWhiteSpace(configured))
+                return EnsureTrailingSeparator(configured.Trim());
+            return GetDefaultLocalFolder(project);
+        }
+
+        internal static bool IsDatabaseFolderAvailable(out string folder)
+        {
+            folder = FindWorkingFolder();
+            return !string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder);
+        }
+
+        internal static string GetDatabaseFilePath(string folderOverride = null)
+        {
+            string folder = !string.IsNullOrWhiteSpace(folderOverride)
+                ? EnsureTrailingSeparator(folderOverride.Trim())
+                : FindWorkingFolder();
+            return Path.Combine(folder, projectFile);
         }
 
         // returns true if the table was created, false otherwise
@@ -95,17 +187,12 @@ namespace Pazzword_Manager
         {
             try
             {
-                ////       if (connStr_ == null)
-                ////          DatabaseName = databaseName;
-                //				SQLiteDateFormats.ISO8601;
-
-                /*
-                if (!System.IO.File.Exists(path_))
+                if (!Directory.Exists(projectFolder))
                 {
-                    //Logger.Instance.Info("Creating new database " + dbName_);
-                    SQLiteConnection.CreateFile(path_);
+                    LastError = "Database folder not found: " + projectFolder;
+                    database_ = null;
+                    return false;
                 }
-                */
                 database_ = new SQLiteConnection(ConnectionString);
                 database_.Open();
 
@@ -115,6 +202,7 @@ namespace Pazzword_Manager
             }
             catch (Exception ex)
             {
+                LastError = ex.Message;
                 Logger.Instance.Error("Database.Open() " + ex);
                 //	EventRouter.Instance.FireGeneric(eventTypeIds.error, "Open database: " + ex.Message);
                 database_ = null;
@@ -139,13 +227,24 @@ namespace Pazzword_Manager
             database_ = null;
         }
 
+        internal static void ReleaseAllConnections()
+        {
+            try
+            {
+                SQLiteConnection.ClearAllPools();
+            }
+            catch { }
+        }
+
         // ALTER TABLE mytable ADD COLUMN group TEXT;
         internal void EnsureColumnExists(string table, string column, string alter)
         {
             try
             {
-                if (database_ == null)
-                    Open();
+                if (!Directory.Exists(projectFolder))
+                    return;
+                if (database_ == null && !Open())
+                    return;
                 string checkColumn = $"PRAGMA table_info({table});";
                 using (var command = new SQLiteCommand(checkColumn, database_))
                 {
@@ -153,22 +252,22 @@ namespace Pazzword_Manager
                     {
                         while (reader.Read())
                             if (reader["name"].ToString() == column)
-                            {
-                                Close();
                                 return;
-                            }
                     }
                 }
 
                 using (var command = new SQLiteCommand(alter, database_))
                 {
                     command.ExecuteNonQuery();
-                    Close();
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 // Logger.Instance.Err("Failed to update database with new column " + ex.Message);
+            }
+            finally
+            {
+                Close();
             }
         }
 
@@ -397,44 +496,35 @@ namespace Pazzword_Manager
                     Open();
                 if (database_ == null)
                     return rows2;
-                SQLiteCommand command = new SQLiteCommand(database_);
-                command.CommandText = sql;
-                if (parms != null)
-                    for (int i = 0; i < parms.Length; i++)
-                        command.Parameters.Add(new SQLiteParameter("@p" + i) { Value = parms[i], });
-                SQLiteDataReader dr = command.ExecuteReader();
-                while (dr.Read())
+                using (SQLiteCommand command = new SQLiteCommand(database_))
                 {
-                    object[] row = new object[dr.FieldCount];
-                    if (columnNames_ == null && dr.FieldCount > 0)
+                    command.CommandText = sql;
+                    if (parms != null)
+                        for (int i = 0; i < parms.Length; i++)
+                            command.Parameters.Add(new SQLiteParameter("@p" + i) { Value = parms[i], });
+                    using (SQLiteDataReader dr = command.ExecuteReader())
                     {
-                        columnNames_ = new string[dr.FieldCount];
-                        for (int i = 0; i < dr.FieldCount; i++)
-                            columnNames_[i] = dr.GetName(i);
+                        while (dr.Read())
+                        {
+                            object[] row = new object[dr.FieldCount];
+                            if (columnNames_ == null && dr.FieldCount > 0)
+                            {
+                                columnNames_ = new string[dr.FieldCount];
+                                for (int i = 0; i < dr.FieldCount; i++)
+                                    columnNames_[i] = dr.GetName(i);
+                            }
+                            Hashtable ht = new Hashtable();
+                            for (int i = 0; i < dr.FieldCount; i++)
+                            {
+                                row[i] = dr.GetValue(i);
+                                ht.Add(dr.GetName(i), dr.GetValue(i));
+                            }
+                            rows2.Add(ht);
+                            if (EmptyRow(row))
+                                continue;
+                            rows.Add(row);
+                        }
                     }
-                    Hashtable ht = new Hashtable();
-                    for (int i = 0; i < dr.FieldCount; i++)
-                    {
-                        /*object y = dr.GetValue(i);
-						if (y != null && y.GetType() == typeof(DateTime))
-						{
-							// strftime();
-							// what the do I do with it????
-							DateTime s = dr.GetDateTime(i);
-							SQLiteFunctionEx f = new SQLiteFunctionEx ();
-							byte[] ff = f.SQLiteConvert.ToUTF8(s);
-//							SQLiteConvert kd = new SQLiteConvert();
-//							SQLiteConvert kd = new SQLiteConvert();
-//							byte[] kd = kd.ToUTF8(kd);
-//							System.Data.SQLite.SQLiteDateFormats.ISO8601;
-						}*/
-                        row[i] = dr.GetValue(i);
-                        ht.Add(dr.GetName(i), dr.GetValue(i));
-                    }
-                    rows2.Add(ht);
-                    if (EmptyRow(row))
-                        continue;
-                    rows.Add(row);
                 }
             }
             catch (Exception)
@@ -458,38 +548,29 @@ namespace Pazzword_Manager
                     Open();
                 if (database_ == null)
                     return rows;
-                SQLiteCommand command = new SQLiteCommand(database_);
-                command.CommandText = sql;
-                SQLiteDataReader dr = command.ExecuteReader();
-                while (dr.Read())
+                using (SQLiteCommand command = new SQLiteCommand(database_))
                 {
-                    object[] row = new object[dr.FieldCount];
-                    if (columnNames_ == null && dr.FieldCount > 0)
+                    command.CommandText = sql;
+                    using (SQLiteDataReader dr = command.ExecuteReader())
                     {
-                        columnNames_ = new string[dr.FieldCount];
-                        for (int i = 0; i < dr.FieldCount; i++)
-                            columnNames_[i] = dr.GetName(i);
+                        while (dr.Read())
+                        {
+                            object[] row = new object[dr.FieldCount];
+                            if (columnNames_ == null && dr.FieldCount > 0)
+                            {
+                                columnNames_ = new string[dr.FieldCount];
+                                for (int i = 0; i < dr.FieldCount; i++)
+                                    columnNames_[i] = dr.GetName(i);
+                            }
+                            for (int i = 0; i < dr.FieldCount; i++)
+                            {
+                                row[i] = dr.GetValue(i);
+                            }
+                            if (EmptyRow(row))
+                                continue;
+                            rows.Add(row);
+                        }
                     }
-                    for (int i = 0; i < dr.FieldCount; i++)
-                    {
-                        /*object y = dr.GetValue(i);
-						if (y != null && y.GetType() == typeof(DateTime))
-						{
-							// strftime();
-							// what the do I do with it????
-							DateTime s = dr.GetDateTime(i);
-							SQLiteFunctionEx f = new SQLiteFunctionEx ();
-							byte[] ff = f.SQLiteConvert.ToUTF8(s);
-//							SQLiteConvert kd = new SQLiteConvert();
-//							SQLiteConvert kd = new SQLiteConvert();
-//							byte[] kd = kd.ToUTF8(kd);
-//							System.Data.SQLite.SQLiteDateFormats.ISO8601;
-						}*/
-                        row[i] = dr.GetValue(i);
-                    }
-                    if (EmptyRow(row))
-                        continue;
-                    rows.Add(row);
                 }
             }
             catch (Exception)

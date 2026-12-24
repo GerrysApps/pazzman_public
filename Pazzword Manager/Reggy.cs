@@ -12,9 +12,26 @@ namespace Pazzword_Manager
         static string SAVE = "A1.n";
         static string VaultKey = "VK1";
         static string BackupFolder = "BkDir";
+        static string DatabaseFolder = "DbDir";
 
         static string appDirectory = AppContext.BaseDirectory;
         static string _appDirectory = null;
+
+        internal static string GetDatabaseFolder()
+        {
+            RegistryKey regkey = get();
+            var val = regkey.GetValue(DatabaseFolder, null);
+            return val?.ToString();
+        }
+
+        internal static void SetDatabaseFolder(string folder)
+        {
+            RegistryKey regkey = get();
+            if (string.IsNullOrWhiteSpace(folder))
+                regkey.DeleteValue(DatabaseFolder, false);
+            else
+                regkey.SetValue(DatabaseFolder, folder);
+        }
 
         internal static string GetBackupFolder()
         {

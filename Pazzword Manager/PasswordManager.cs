@@ -49,8 +49,7 @@ namespace Pazzword_Manager
 
         private static string GetBackupFilePath(string folder, DateTime date)
         {
-            string file = new SqliteBase().ProjectFile;
-            return Path.Combine(folder, file + "." + GetDaySuffix(date.DayOfWeek));
+            return Path.Combine(folder, SqliteBase.DefaultDatabaseFileName + "." + GetDaySuffix(date.DayOfWeek));
         }
 
         internal bool IsTodayBackupNeeded()
@@ -69,8 +68,7 @@ namespace Pazzword_Manager
         internal bool TryBackUp(out string destinationOrError, string folderOverride = null)
         {
             string workingFolder = SqliteBase.FindWorkingFolder();
-            string file = new SqliteBase().ProjectFile;
-            string from = Path.Combine(workingFolder, file);
+            string from = Path.Combine(workingFolder, SqliteBase.DefaultDatabaseFileName);
 
             if (!File.Exists(from))
             {
@@ -123,7 +121,15 @@ namespace Pazzword_Manager
 
         internal bool IsEmpty()
         {
-            return new PasswordTable().IsEmpty();
+            var pt = new PasswordTable();
+            try
+            {
+                return pt.IsEmpty();
+            }
+            finally
+            {
+                pt.Close();
+            }
         }
 
         /*
@@ -168,7 +174,15 @@ namespace Pazzword_Manager
             Codec codec = new Codec(passcode);
 
             PasswordTable pt = new PasswordTable();
-            SortableBindingList<PasswordBean> rows = pt.GetAll();
+            SortableBindingList<PasswordBean> rows;
+            try
+            {
+                rows = pt.GetAll();
+            }
+            finally
+            {
+                pt.Close();
+            }
             foreach (PasswordBean bean in rows)
                 PDecode(codec, bean);
             return rows;
@@ -178,17 +192,24 @@ namespace Pazzword_Manager
         {
             PasswordTable pt = new PasswordTable();
             Codec codec = new Codec(passcode);
-            foreach (PasswordBean bean in beans)
+            try
             {
-                try
+                foreach (PasswordBean bean in beans)
                 {
-                    PEncode(codec, bean);
-                    pt.Update(bean);
+                    try
+                    {
+                        PEncode(codec, bean);
+                        pt.Update(bean);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(ex.Message);
+                    }
                 }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine(ex.Message);
-                }
+            }
+            finally
+            {
+                pt.Close();
             }
         }
 
@@ -259,7 +280,15 @@ namespace Pazzword_Manager
         internal bool GoodMaster(string passcode)
         {
             PasswordTable pt = new PasswordTable();
-            var record = pt.GetAnyOne();
+            PasswordBean record;
+            try
+            {
+                record = pt.GetAnyOne();
+            }
+            finally
+            {
+                pt.Close();
+            }
             if (record == null)
                 return true;
             Codec codec = new Codec(passcode);
@@ -380,7 +409,8 @@ namespace Pazzword_Manager
             SortableBindingList<PasswordBean> existingBeans,
             IEnumerable<PasswordBean> externalData,
             string vaultKey,
-            bool showPasswordsInitially = false)
+            bool showPasswordsInitially = false,
+            string targetDatabaseFolder = null)
         {
             var existingList = existingBeans != null ? new List<PasswordBean>(existingBeans) : new List<PasswordBean>();
             var importedList = new List<PasswordBean>();
@@ -458,7 +488,7 @@ namespace Pazzword_Manager
                 }
             }
 
-            return CommitMergeChanges(workingList, importedSet, exactExistingToRemove, removedBeans, modifiedBeans, vaultKey, result);
+            return CommitMergeChanges(workingList, importedSet, exactExistingToRemove, removedBeans, modifiedBeans, vaultKey, result, targetDatabaseFolder);
         }
 
         internal MergeResult ResolveDuplicates(
@@ -511,11 +541,12 @@ namespace Pazzword_Manager
             HashSet<PasswordBean> removedBeans,
             Dictionary<PasswordBean, PasswordBean> modifiedBeans,
             string vaultKey,
-            MergeResult result)
+            MergeResult result,
+            string targetDatabaseFolder = null)
         {
             var failedInserts = new HashSet<PasswordBean>(ReferenceEqualityComparer.Instance);
             var codec = new Codec(vaultKey);
-            var pt = new PasswordTable();
+            var pt = new PasswordTable(targetDatabaseFolder);
 
             try
             {

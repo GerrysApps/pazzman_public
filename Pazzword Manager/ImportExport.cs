@@ -124,16 +124,10 @@ namespace Pazzword_Manager
 
             try
             {
-                var csb = new SQLiteConnectionStringBuilder
-                {
-                    DataSource = filepath,
-                    ReadOnly = true,
-                    FailIfMissing = true,
-                    Pooling = false
-                };
+                string connStr = SqliteBase.BuildConnectionString(filepath, readOnly: true, failIfMissing: true);
 
                 var rows = new List<PasswordBean>();
-                using (var conn = new SQLiteConnection(csb.ConnectionString))
+                using (var conn = new SQLiteConnection(connStr))
                 {
                     conn.Open();
 
@@ -198,16 +192,29 @@ namespace Pazzword_Manager
 
         internal bool TryDecryptRecords(List<PasswordBean> encryptedRows, string recoveryKey, out List<PasswordBean> decryptedRows)
         {
+            return TryDecryptRecords(encryptedRows, recoveryKey, out decryptedRows, out _);
+        }
+
+        internal bool TryDecryptRecords(List<PasswordBean> encryptedRows, string recoveryKey, out List<PasswordBean> decryptedRows, out string matchedKey)
+        {
             decryptedRows = null;
+            matchedKey = null;
             if (encryptedRows == null || string.IsNullOrEmpty(recoveryKey))
                 return false;
 
             if (TryDecryptRecordsWithExactKey(encryptedRows, recoveryKey, out decryptedRows))
+            {
+                matchedKey = recoveryKey;
                 return true;
+            }
 
             string trimmed = recoveryKey.Trim();
-            if (!string.Equals(trimmed, recoveryKey, StringComparison.Ordinal) && trimmed.Length >= 5)
-                return TryDecryptRecordsWithExactKey(encryptedRows, trimmed, out decryptedRows);
+            if (!string.Equals(trimmed, recoveryKey, StringComparison.Ordinal) && trimmed.Length >= 5
+                && TryDecryptRecordsWithExactKey(encryptedRows, trimmed, out decryptedRows))
+            {
+                matchedKey = trimmed;
+                return true;
+            }
 
             return false;
         }

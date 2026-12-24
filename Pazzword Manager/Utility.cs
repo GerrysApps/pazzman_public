@@ -11,25 +11,37 @@ namespace Pazzword_Manager
     public class Utility
     {
 
-        public static bool CanWriteToCurrentFolder()
+        public static bool CanWriteToFolder(string folderPath)
         {
-            string tmp = @".\tmpfileonly23.tmp";
-            FileStream file = null;
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+                return false;
+
+            string tmp = Path.Combine(folderPath, $".pazzword_write_test_{Guid.NewGuid():N}.tmp");
             try
             {
-                file = File.OpenWrite(tmp);
+                using (var file = File.OpenWrite(tmp))
+                {
+                }
+                return true;
             }
-            catch (UnauthorizedAccessException)
+            catch
             {
                 return false;
             }
-            catch (Exception ex)
+            finally
             {
-                Console.WriteLine(ex.Message);
+                try
+                {
+                    if (File.Exists(tmp))
+                        File.Delete(tmp);
+                }
+                catch { }
             }
-            file.Close();
-            File.Delete(tmp);
-            return true;
+        }
+
+        public static bool CanWriteToCurrentFolder()
+        {
+            return CanWriteToFolder(@".\");
         }
 
         internal static void Backup(string from, string to)

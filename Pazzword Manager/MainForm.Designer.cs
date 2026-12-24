@@ -564,7 +564,7 @@ namespace Pazzword_Manager
             toolsBtn.Size = new System.Drawing.Size(82, 30);
             toolsBtn.TabIndex = 25;
             toolsBtn.Text = "Tools ▾";
-            toolTip1.SetToolTip(toolsBtn, "Backup, Import, Export, Resolve Duplicates, Recovery Key, and Change Master Password");
+            toolTip1.SetToolTip(toolsBtn, "Database Folder, Backup, Import, Export, Resolve Duplicates, Recovery Key, and Change Master Password");
             toolsBtn.UseVisualStyleBackColor = true;
             toolsBtn.Visible = false;
             toolsBtn.Click += toolsBtn_Click;

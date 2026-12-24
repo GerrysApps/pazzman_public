@@ -69,6 +69,7 @@ namespace Pazzword_Manager
         private ToolStripMenuItem[] columnMenuItems;
         private bool _syncingColumnMenu = false;
         private ContextMenuStrip toolsMenu;
+        private ToolStripMenuItem databaseFolderMenuItem;
         private ToolStripMenuItem backupMenuItem;
         private ToolStripMenuItem importMenuItem;
         private ToolStripMenuItem exportMenuItem;
@@ -82,7 +83,9 @@ namespace Pazzword_Manager
             _status.Init(statusLabel);
 
             // make sure database is ready with new column(s)
-            new SqliteBase().EnsureColumnExists("passwords", "group", "ALTER TABLE passwords ADD COLUMN `group` VARCHAR"); // group is reserved word
+            if (SqliteBase.IsDatabaseFolderAvailable(out _))
+                new SqliteBase().EnsureColumnExists("passwords", "group", "ALTER TABLE passwords ADD COLUMN `group` VARCHAR"); // group is reserved word
+            _pt.Close();
 
             continueStartupTimer.Interval = 99;
             continueStartupTimer.Tick += new EventHandler(ContinueStartup);
@@ -148,6 +151,10 @@ namespace Pazzword_Manager
             toolsMenu = new ContextMenuStrip(components);
             toolsMenu.Font = new Font("Segoe UI", 9.5F);
             toolsMenu.ShowItemToolTips = true;
+            toolsMenu.Opening += (s, e) => UpdateToolsMenuItemStates();
+
+            databaseFolderMenuItem = new ToolStripMenuItem("Database Folder...");
+            databaseFolderMenuItem.Click += databaseFolderBtn_Click;
 
             backupMenuItem = new ToolStripMenuItem("Backup...");
             backupMenuItem.Click += backupBtn_Click;
@@ -174,6 +181,7 @@ namespace Pazzword_Manager
 
             toolsMenu.Items.AddRange(new ToolStripItem[]
             {
+                databaseFolderMenuItem,
                 backupMenuItem,
                 importMenuItem,
                 exportMenuItem,
@@ -182,6 +190,21 @@ namespace Pazzword_Manager
                 recoveryKeyMenuItem,
                 changeMasterPasswordMenuItem
             });
+            UpdateToolsMenuItemStates();
+        }
+
+        private void UpdateToolsMenuItemStates()
+        {
+            if (databaseFolderMenuItem == null)
+                return;
+
+            databaseFolderMenuItem.Enabled = !_worker.IsBusy;
+            backupMenuItem.Enabled = _guiEnabled;
+            importMenuItem.Enabled = _guiEnabled;
+            exportMenuItem.Enabled = _guiEnabled;
+            resolveMenuItem.Enabled = _guiEnabled;
+            recoveryKeyMenuItem.Enabled = _guiEnabled;
+            changeMasterPasswordMenuItem.Enabled = _guiEnabled && !_newpassword && !_newnewpassword;
         }
 
         private void columnsBtn_Click(object sender, EventArgs e)
@@ -229,12 +252,14 @@ namespace Pazzword_Manager
             bool simple = pbcs ? false : Reggy.GetSimple();
             simpleCheckbox.Checked = simple;
             ApplySimpleMode();
+            UpdateDatabaseFolderMenuTooltip();
             UpdateBackupButtonTooltip();
 
             int editmode = Reggy.GetEditMode();
+            bool dbAvailable = SqliteBase.IsDatabaseFolderAvailable(out _);
 
             editCheckBox.CheckedChanged += editCheckBoxCheckedChanged; // register here even though the initial Checked assignment fires the event
-            if (editmode == 1 || _pm.IsEmpty())
+            if (editmode == 1 || (dbAvailable && _pm.IsEmpty()))
                 this.editCheckBox.Checked = true;
             else
             {
@@ -406,10 +431,14 @@ namespace Pazzword_Manager
 
                 try
                 {
+                    if (!SqliteBase.IsDatabaseFolderAvailable(out _))
+                        return;
+
                     string wrappedKey = Reggy.GetWrappedVaultKey();
                     if (wrappedKey != null)
                     {
-                        if (VaultKeyHelper.TryUnwrapVaultKey(wrappedKey, candidate, out unwrappedKey))
+                        if (VaultKeyHelper.TryUnwrapVaultKey(wrappedKey, candidate, out unwrappedKey)
+                            && (_pm.IsEmpty() || _pm.GoodMaster(unwrappedKey)))
                         {
                             matched = true;
                         }
@@ -480,7 +509,13 @@ namespace Pazzword_Manager
                 columnsBtn.Visible = showAdvanced;
                 toolsBtn.Visible = showAdvanced;
             }
+            else
+            {
+                bool dbAvailable = SqliteBase.IsDatabaseFolderAvailable(out _);
+                toolsBtn.Visible = showAdvanced || !dbAvailable;
+            }
 
+            UpdateToolsMenuItemStates();
             UpdateGenerateButtonState();
         }
 
@@ -531,6 +566,11 @@ namespace Pazzword_Manager
                 _pendingLoginInput = null;
                 string preVerifiedKey = _preVerifiedVaultKey;
                 _preVerifiedVaultKey = null;
+
+                if (!SqliteBase.IsDatabaseFolderAvailable(out string missingFolder))
+                    throw new Exception($"Database folder unavailable: {missingFolder}");
+
+                new SqliteBase().EnsureColumnExists("passwords", "group", "ALTER TABLE passwords ADD COLUMN `group` VARCHAR");
 
                 if (!string.IsNullOrEmpty(preVerifiedKey))
                 {
@@ -626,6 +666,10 @@ namespace Pazzword_Manager
 
             try
             {
+                _pt.Close();
+                _pt = new PasswordTable();
+                _pt.Close();
+
                 if (beans != null && beans.Count > 0)
                 {
                     string decryptedMsg = !simpleCheckbox.Checked && string.IsNullOrWhiteSpace(Reggy.GetBackupFolder())
@@ -836,11 +880,13 @@ namespace Pazzword_Manager
             if (bean.rowid < 0)
             {
                 bean.rowid = _pt.Insert(bean, uencrypted, pencrypted, nencrypted);
+                _pt.Close();
                 ApplySimpleMode();
             }
             else
             {
                 _pt.Update(bean, uencrypted, pencrypted, nencrypted);
+                _pt.Close();
             }
             ScheduleAutoBackup();
         }
@@ -855,6 +901,7 @@ namespace Pazzword_Manager
             if (bean.rowid < 0)
                 return;
             _pt.Delete(bean.rowid);
+            _pt.Close();
             ScheduleAutoBackup();
 
             if (NotEmpty(searchTextbox.Text))
@@ -1021,6 +1068,12 @@ namespace Pazzword_Manager
         private void ContinueStartup(Object myObject, EventArgs myEventArgs)
         {
             continueStartupTimer.Stop();
+            if (!SqliteBase.IsDatabaseFolderAvailable(out string missingFolder))
+            {
+                _status.NoFlashText($"Database folder unavailable: {missingFolder} — reconnect drive or use Tools > Database Folder");
+                ApplySimpleMode();
+                return;
+            }
             bool hasWrapped = Reggy.GetWrappedVaultKey() != null;
             if (_pm.IsEmpty() && !hasWrapped)
                 _status.FlashText("Choose your login password and press Enter");
@@ -1580,6 +1633,392 @@ namespace Pazzword_Manager
                 parts.Add($"{result.ExactDuplicatesRemoved} exact duplicate{(result.ExactDuplicatesRemoved == 1 ? "" : "s")} cleaned up");
 
             return parts.Count > 0 ? string.Join(", ", parts) : "no changes";
+        }
+
+        protected void databaseFolderBtn_Click(object sender, EventArgs e)
+        {
+            if (_worker.IsBusy)
+                return;
+
+            if (_guiEnabled)
+                dataGridView.EndEdit();
+
+            string currentFolder = SqliteBase.FindWorkingFolder();
+            string currentDbPath = SqliteBase.GetDatabaseFilePath(currentFolder);
+            string defaultLocalFolder = SqliteBase.GetDefaultLocalFolder();
+            string displayCurrent = SqliteBase.NormalizeFolderPath(currentFolder);
+
+            string selectedFolder;
+            using (var fbd = new FolderBrowserDialog())
+            {
+                fbd.Description =
+                    "Select a folder for your primary database (PazzwordSafe.sqlite).\n" +
+                    "If the folder has no database, your current database will be moved there.\n" +
+                    "If one already exists, your rows will be merged into it.\n" +
+                    $"Current: {displayCurrent}";
+                fbd.ShowNewFolderButton = true;
+                fbd.SelectedPath = Directory.Exists(currentFolder)
+                    ? displayCurrent
+                    : SqliteBase.NormalizeFolderPath(defaultLocalFolder);
+
+                if (fbd.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                selectedFolder = fbd.SelectedPath;
+            }
+
+            if (SqliteBase.PathsEqual(selectedFolder, currentFolder))
+            {
+                _status.FlashText("Database is already in that folder");
+                return;
+            }
+
+            if (!Utility.CanWriteToFolder(selectedFolder))
+            {
+                MessageBox.Show(
+                    this,
+                    $"Cannot write to \"{selectedFolder}\".\n\nPlease choose a folder with write permissions.",
+                    "Database Folder Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            string targetDbPath = SqliteBase.GetDatabaseFilePath(selectedFolder);
+            bool targetHasDb = File.Exists(targetDbPath);
+            bool currentFolderAvailable = Directory.Exists(currentFolder);
+            bool currentDbExists = currentFolderAvailable && File.Exists(currentDbPath);
+            bool storeAsDefault = SqliteBase.PathsEqual(selectedFolder, defaultLocalFolder);
+            string folderValueToStore = storeAsDefault ? null : selectedFolder;
+
+            if (!targetHasDb)
+            {
+                MoveOrSwitchToEmptyDatabaseFolder(
+                    currentFolder,
+                    currentDbPath,
+                    currentDbExists,
+                    selectedFolder,
+                    targetDbPath,
+                    folderValueToStore);
+            }
+            else
+            {
+                MergeAndSwitchToExistingDatabaseFolder(
+                    currentDbExists,
+                    selectedFolder,
+                    targetDbPath,
+                    folderValueToStore);
+            }
+        }
+
+        private void MoveOrSwitchToEmptyDatabaseFolder(
+            string currentFolder,
+            string currentDbPath,
+            bool currentDbExists,
+            string selectedFolder,
+            string targetDbPath,
+            string folderValueToStore)
+        {
+            if (!currentDbExists)
+            {
+                DialogResult dr = MessageBox.Show(
+                    this,
+                    $"No database was found in \"{selectedFolder}\".\n\nSwitch to this folder and create a new database there?",
+                    "Switch Database Folder",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (dr != DialogResult.Yes)
+                    return;
+
+                _backupTimer.Stop();
+                _pt.Close();
+                SqliteBase.ReleaseAllConnections();
+
+                Reggy.SetDatabaseFolder(folderValueToStore);
+                new SqliteBase().EnsureColumnExists("passwords", "group", "ALTER TABLE passwords ADD COLUMN `group` VARCHAR");
+                _pt = new PasswordTable();
+                _pt.Close();
+
+                UpdateDatabaseFolderMenuTooltip();
+                UpdateBackupButtonTooltip();
+                ApplySimpleMode();
+                _status.FlashText($"Database folder set to {selectedFolder}");
+                return;
+            }
+
+            DialogResult confirmMove = MessageBox.Show(
+                this,
+                $"Move your database ({SqliteBase.DefaultDatabaseFileName}) to:\n\n{selectedFolder}\n\n" +
+                $"The file in \"{SqliteBase.NormalizeFolderPath(currentFolder)}\" will be removed after moving.",
+                "Move Database",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (confirmMove != DialogResult.Yes)
+                return;
+
+            bool hadPendingBackup = _backupNeeded;
+            _backupTimer.Stop();
+            _pt.Close();
+            SqliteBase.ReleaseAllConnections();
+
+            string tempPath = targetDbPath + ".moving.tmp";
+            try
+            {
+                File.Copy(currentDbPath, tempPath, overwrite: true);
+                long srcLength = new FileInfo(currentDbPath).Length;
+                long dstLength = new FileInfo(tempPath).Length;
+                if (srcLength != dstLength)
+                    throw new IOException("Copied database size did not match source file.");
+
+                File.Move(tempPath, targetDbPath, overwrite: false);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch { }
+
+                _pt = new PasswordTable();
+                _pt.Close();
+                MessageBox.Show(
+                    this,
+                    $"Could not move the database to \"{selectedFolder}\":\n\n{ex.Message}",
+                    "Database Move Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            Reggy.SetDatabaseFolder(folderValueToStore);
+            new SqliteBase().EnsureColumnExists("passwords", "group", "ALTER TABLE passwords ADD COLUMN `group` VARCHAR");
+            _pt = new PasswordTable();
+            _pt.Close();
+
+            string deleteError = null;
+            try
+            {
+                if (File.Exists(currentDbPath))
+                    File.Delete(currentDbPath);
+            }
+            catch (Exception ex)
+            {
+                deleteError = ex.Message;
+            }
+
+            UpdateDatabaseFolderMenuTooltip();
+            UpdateBackupButtonTooltip();
+            ApplySimpleMode();
+
+            if (hadPendingBackup && _guiEnabled)
+                ScheduleAutoBackup();
+
+            if (deleteError != null)
+            {
+                MessageBox.Show(
+                    this,
+                    $"The database was copied to \"{selectedFolder}\" and is now active, " +
+                    $"but the old file at \"{currentDbPath}\" could not be deleted:\n\n{deleteError}",
+                    "Old Database Not Deleted",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+
+            _status.FlashText($"Database moved to {selectedFolder}");
+        }
+
+        private void MergeAndSwitchToExistingDatabaseFolder(
+            bool currentDbExists,
+            string selectedFolder,
+            string targetDbPath,
+            string folderValueToStore)
+        {
+            var ie = new ImportExport();
+            List<PasswordBean> targetEncryptedRows = ie.ReadEncryptedSqlite(targetDbPath);
+            if (targetEncryptedRows == null)
+            {
+                MessageBox.Show(
+                    this,
+                    $"\"{targetDbPath}\" could not be read as a Pazzword Manager database:\n\n{ie.Error}",
+                    "Database Folder Error",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!_guiEnabled)
+            {
+                bool currentHasRows = currentDbExists && !_pm.IsEmpty();
+                if (currentHasRows)
+                {
+                    MessageBox.Show(
+                        this,
+                        $"\"{selectedFolder}\" already contains a Pazzword Manager database.\n\n" +
+                        "Please unlock your current database first so its rows can be merged into that database.",
+                        "Unlock Required",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+
+                _backupTimer.Stop();
+                _pt.Close();
+                SqliteBase.ReleaseAllConnections();
+
+                Reggy.SetDatabaseFolder(folderValueToStore);
+                new SqliteBase().EnsureColumnExists("passwords", "group", "ALTER TABLE passwords ADD COLUMN `group` VARCHAR");
+                _pt = new PasswordTable();
+                _pt.Close();
+
+                UpdateDatabaseFolderMenuTooltip();
+                UpdateBackupButtonTooltip();
+                ApplySimpleMode();
+                masterPasswordTxt.Text = string.Empty;
+                masterPasswordTxt.Focus();
+                _status.FlashText($"Database folder set to {selectedFolder} — enter your password or Recovery Key to unlock");
+                return;
+            }
+
+            var currentSource = (SortableBindingList<PasswordBean>)dataGridView.DataSource ?? beans ?? new SortableBindingList<PasswordBean>();
+            var rowsToCopy = new List<PasswordBean>();
+            foreach (var b in currentSource)
+            {
+                if (b != null && !b.IsBlank())
+                    rowsToCopy.Add(b.Clone());
+            }
+
+            List<PasswordBean> targetDecryptedRows;
+            string targetVaultKey;
+            bool keyChanged = false;
+
+            if (targetEncryptedRows.Count == 0)
+            {
+                targetDecryptedRows = new List<PasswordBean>();
+                targetVaultKey = _vaultKey;
+            }
+            else if (ie.TryDecryptRecords(targetEncryptedRows, _vaultKey, out targetDecryptedRows, out string sameKey))
+            {
+                targetVaultKey = sameKey;
+            }
+            else
+            {
+                string matchedKey = null;
+                targetDecryptedRows = RecoveryKeyDialog.PromptForRecoveryKeyAndDecrypt(
+                    this,
+                    selectedFolder,
+                    key =>
+                    {
+                        if (ie.TryDecryptRecords(targetEncryptedRows, key, out var rows, out string actualKey))
+                        {
+                            matchedKey = actualKey;
+                            return rows;
+                        }
+                        return null;
+                    },
+                    promptText: $"The database in \"{selectedFolder}\" uses a different Recovery Key.\nEnter its Recovery Key to open and merge into it:",
+                    okButtonText: "Continue");
+
+                if (targetDecryptedRows == null || string.IsNullOrEmpty(matchedKey))
+                {
+                    _status.FlashText("Database folder change cancelled");
+                    return;
+                }
+
+                targetVaultKey = matchedKey;
+                keyChanged = true;
+            }
+
+            string confirmMsg = rowsToCopy.Count > 0
+                ? $"\"{selectedFolder}\" already contains a database ({targetDecryptedRows.Count} record{(targetDecryptedRows.Count == 1 ? "" : "s")}).\n\n" +
+                  $"Merge your {rowsToCopy.Count} current record{(rowsToCopy.Count == 1 ? "" : "s")} into it and make it your primary database?"
+                : $"Switch to the existing database in:\n\n{selectedFolder}\n\n({targetDecryptedRows.Count} record{(targetDecryptedRows.Count == 1 ? "" : "s")})?";
+
+            if (MessageBox.Show(this, confirmMsg, "Switch Database Folder", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            new SqliteBase(selectedFolder).EnsureColumnExists("passwords", "group", "ALTER TABLE passwords ADD COLUMN `group` VARCHAR");
+
+            PasswordManager.MergeResult mergeResult = null;
+            SortableBindingList<PasswordBean> finalBeans;
+
+            if (rowsToCopy.Count > 0)
+            {
+                mergeResult = _pm.ImportAndResolve(
+                    this,
+                    new SortableBindingList<PasswordBean>(targetDecryptedRows),
+                    rowsToCopy,
+                    targetVaultKey,
+                    showPasswordsInitially: !privacyCheckbox.Checked,
+                    targetDatabaseFolder: selectedFolder);
+
+                if (mergeResult.Cancelled)
+                {
+                    _status.FlashText("Database folder change cancelled — no changes were made");
+                    return;
+                }
+
+                if (mergeResult.FailedCount > 0)
+                {
+                    string reasons = string.Join("; ", mergeResult.Errors);
+                    Message(reasons, "There were some problems merging your data");
+                }
+
+                finalBeans = mergeResult.Beans;
+            }
+            else
+            {
+                finalBeans = new SortableBindingList<PasswordBean>(targetDecryptedRows);
+            }
+
+            _backupTimer.Stop();
+            _pt.Close();
+            SqliteBase.ReleaseAllConnections();
+
+            Reggy.SetDatabaseFolder(folderValueToStore);
+            _pt = new PasswordTable();
+            _pt.Close();
+            _vaultKey = targetVaultKey;
+
+            if (keyChanged)
+            {
+                string newPass = RecoveryKeyDialog.PromptForNewLocalPassword(
+                    this,
+                    $"Switched to the database in:\r\n{selectedFolder}\r\n\r\nChoose a login password to protect Pazzword Manager on this PC:");
+                if (newPass != null)
+                    Reggy.SaveWrappedVaultKey(VaultKeyHelper.WrapVaultKey(_vaultKey, newPass));
+                else
+                    Reggy.DeleteWrappedVaultKey();
+            }
+
+            RefreshGridAfterMerge(finalBeans);
+            UpdateDatabaseFolderMenuTooltip();
+            UpdateBackupButtonTooltip();
+
+            if (mergeResult != null && mergeResult.HasChanges)
+                _status.FlashText($"Switched to {selectedFolder} ({FormatMergeSummary(mergeResult)})");
+            else
+                _status.FlashText($"Switched to database in {selectedFolder}");
+        }
+
+        private void UpdateDatabaseFolderMenuTooltip()
+        {
+            if (databaseFolderMenuItem == null)
+                return;
+
+            string configured = Reggy.GetDatabaseFolder();
+            string effective = SqliteBase.NormalizeFolderPath(SqliteBase.FindWorkingFolder());
+            if (string.IsNullOrWhiteSpace(configured))
+            {
+                databaseFolderMenuItem.ToolTipText =
+                    $"Choose where {SqliteBase.DefaultDatabaseFileName} is stored\nCurrent (local): {effective}\nClick to move or switch folder";
+            }
+            else
+            {
+                databaseFolderMenuItem.ToolTipText =
+                    $"Choose where {SqliteBase.DefaultDatabaseFileName} is stored\nCurrent: {effective}\nClick to change location";
+            }
         }
 
         protected void backupBtn_Click(object sender, EventArgs e)
