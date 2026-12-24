@@ -60,6 +60,8 @@ namespace Pazzword_Manager
         private Point _lastCellMouseDownPos;
         private int _lastCellMouseDownRow = -1;
         private int _lastCellMouseDownCol = -1;
+        private int _pendingDoubleClickRow = -1;
+        private int _pendingDoubleClickCol = -1;
         private Color bgcolor;
         private string clippassword;
         private string _lastClipboardPassword;
@@ -199,8 +201,7 @@ namespace Pazzword_Manager
             // ------- start gui method registration -----------------------------------------------------------
             dataGridView.SelectionChanged += DataGridViewSelectionChanged;
             dataGridView.CellMouseDown += dataGridViewCellMouseDown;
-            dataGridView.CellDoubleClick += dataGridViewCellDoubleClick;
-            dataGridView.EditingControlShowing += dataGridViewEditingControlShowing;
+            dataGridView.CellMouseUp += dataGridViewCellMouseUp;
             dataGridView.CellValueChanged += CellValueChanged;
 
             // dataGridView.CellEndEdit += CellValueChanged;
@@ -690,66 +691,75 @@ namespace Pazzword_Manager
             }
         }
 
+        private void ResetCellDoubleClickTracking()
+        {
+            _lastCellMouseDownTick = 0;
+            _lastCellMouseDownRow = -1;
+            _lastCellMouseDownCol = -1;
+            _pendingDoubleClickRow = -1;
+            _pendingDoubleClickCol = -1;
+        }
+
+        private Point GetCellClickGridPoint(int rowIndex, int columnIndex, Point cellRelativeLocation)
+        {
+            Rectangle cellRect = dataGridView.GetCellDisplayRectangle(columnIndex, rowIndex, cutOverflow: false);
+            return new Point(cellRect.X + cellRelativeLocation.X, cellRect.Y + cellRelativeLocation.Y);
+        }
+
+        // DataGridView forwards mouse events from its EditingControl/EditingPanel into CellMouseDown/CellMouseUp,
+        // so handling double-clicks through this single pipeline avoids firing twice and still works across edit entry.
         private void dataGridViewCellMouseDown(object sender, DataGridViewCellMouseEventArgs e)
         {
-            if (!_editing || e.Button != MouseButtons.Left)
-                return;
-
-            if (e.RowIndex < 0 || e.ColumnIndex < 0)
+            if (!_editing || e.Button != MouseButtons.Left || e.RowIndex < 0 || e.ColumnIndex < 0)
             {
-                _lastCellMouseDownTick = 0;
+                ResetCellDoubleClickTracking();
                 return;
             }
 
-            _lastCellMouseDownTick = Environment.TickCount64;
-            _lastCellMouseDownPos = Control.MousePosition;
+            _pendingDoubleClickRow = -1;
+            _pendingDoubleClickCol = -1;
+
+            long now = Environment.TickCount64;
+            Point gridPos = GetCellClickGridPoint(e.RowIndex, e.ColumnIndex, e.Location);
+            bool isDoubleClick = _lastCellMouseDownTick != 0
+                && e.RowIndex == _lastCellMouseDownRow
+                && e.ColumnIndex == _lastCellMouseDownCol
+                && (now - _lastCellMouseDownTick) <= SystemInformation.DoubleClickTime
+                && Math.Abs(gridPos.X - _lastCellMouseDownPos.X) <= SystemInformation.DoubleClickSize.Width
+                && Math.Abs(gridPos.Y - _lastCellMouseDownPos.Y) <= SystemInformation.DoubleClickSize.Height;
+
+            if (isDoubleClick)
+            {
+                _lastCellMouseDownTick = 0;
+                _lastCellMouseDownRow = -1;
+                _lastCellMouseDownCol = -1;
+
+                if (IsActionableColumn(e.ColumnIndex))
+                {
+                    _pendingDoubleClickRow = e.RowIndex;
+                    _pendingDoubleClickCol = e.ColumnIndex;
+                }
+                return;
+            }
+
+            _lastCellMouseDownTick = now;
+            _lastCellMouseDownPos = gridPos;
             _lastCellMouseDownRow = e.RowIndex;
             _lastCellMouseDownCol = e.ColumnIndex;
         }
 
-        private void dataGridViewEditingControlShowing(object sender, DataGridViewEditingControlShowingEventArgs e)
+        private void dataGridViewCellMouseUp(object sender, DataGridViewCellMouseEventArgs e)
         {
-            if (e.Control != null)
-            {
-                e.Control.MouseDown -= EditingControl_MouseDown;
-                e.Control.MouseDown += EditingControl_MouseDown;
-            }
-            if (dataGridView.EditingPanel != null)
-            {
-                dataGridView.EditingPanel.MouseDown -= EditingControl_MouseDown;
-                dataGridView.EditingPanel.MouseDown += EditingControl_MouseDown;
-            }
-        }
+            int row = _pendingDoubleClickRow;
+            int col = _pendingDoubleClickCol;
+            _pendingDoubleClickRow = -1;
+            _pendingDoubleClickCol = -1;
 
-        private void EditingControl_MouseDown(object sender, MouseEventArgs e)
-        {
-            if (!_editing || e.Button != MouseButtons.Left)
+            if (!_editing || e.Button != MouseButtons.Left || row < 0 || col < 0)
                 return;
 
-            Point cellAddr = dataGridView.CurrentCellAddress;
-            int row = cellAddr.Y;
-            int col = cellAddr.X;
-            if (row < 0 || col < 0 || !IsActionableColumn(col))
+            if (e.RowIndex != row || e.ColumnIndex != col)
                 return;
-
-            bool isDoubleClick = e.Clicks >= 2;
-            if (!isDoubleClick && _lastCellMouseDownTick != 0
-                && row == _lastCellMouseDownRow && col == _lastCellMouseDownCol)
-            {
-                long elapsed = Environment.TickCount64 - _lastCellMouseDownTick;
-                Point pos = Control.MousePosition;
-                if (elapsed <= SystemInformation.DoubleClickTime
-                    && Math.Abs(pos.X - _lastCellMouseDownPos.X) <= SystemInformation.DoubleClickSize.Width
-                    && Math.Abs(pos.Y - _lastCellMouseDownPos.Y) <= SystemInformation.DoubleClickSize.Height)
-                {
-                    isDoubleClick = true;
-                }
-            }
-
-            if (!isDoubleClick)
-                return;
-
-            _lastCellMouseDownTick = 0;
 
             if (!dataGridView.IsCurrentCellDirty && !CanPerformCellAction(row, col))
                 return;
@@ -761,22 +771,6 @@ namespace Pazzword_Manager
 
                 TriggerEditingDoubleClick(row, col);
             }));
-        }
-
-        private void dataGridViewCellDoubleClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (!_editing)
-                return;
-
-            _lastCellMouseDownTick = 0;
-
-            if (e.RowIndex < 0 || e.ColumnIndex < 0 || !IsActionableColumn(e.ColumnIndex))
-                return;
-
-            if (!dataGridView.IsCurrentCellDirty && !CanPerformCellAction(e.RowIndex, e.ColumnIndex))
-                return;
-
-            TriggerEditingDoubleClick(e.RowIndex, e.ColumnIndex);
         }
 
         private void TriggerEditingDoubleClick(int rowIndex, int columnIndex)
@@ -1108,6 +1102,7 @@ namespace Pazzword_Manager
         bool _startup = true;
         private void editCheckBoxCheckedChanged(object sender, EventArgs e)
         {
+            ResetCellDoubleClickTracking();
             bool check = (sender as CheckBox).Checked;
             if (check)
             {
@@ -1824,6 +1819,7 @@ namespace Pazzword_Manager
 
         protected void DataGridViewSorted(object sender, EventArgs e)
         {
+            ResetCellDoubleClickTracking();
             if (NotEmpty(searchTextbox.Text))
                 SearchTxtKeyUp(null, null);
         }
