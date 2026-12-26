@@ -662,7 +662,7 @@ namespace Pazzword_Manager
             Name = "MainForm";
             SizeGripStyle = System.Windows.Forms.SizeGripStyle.Show;
             StartPosition = System.Windows.Forms.FormStartPosition.Manual;
-            Text = "Pazzword Manager (PM) 20261224";
+            Text = "Pazzword Manager (PM) 20261226";
             Activated += MainForm_Activated;
             FormClosed += MainForm_FormClosed;
             LocationChanged += MainForm_LocationChanged;

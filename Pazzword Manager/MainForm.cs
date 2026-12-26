@@ -181,11 +181,11 @@ namespace Pazzword_Manager
 
             toolsMenu.Items.AddRange(new ToolStripItem[]
             {
-                databaseFolderMenuItem,
                 backupMenuItem,
+                resolveMenuItem,
                 importMenuItem,
                 exportMenuItem,
-                resolveMenuItem,
+                databaseFolderMenuItem,
                 new ToolStripSeparator(),
                 recoveryKeyMenuItem,
                 changeMasterPasswordMenuItem
@@ -249,14 +249,18 @@ namespace Pazzword_Manager
             if (!privacy)
                 privacyCheckbox.Checked = false;
 
-            bool simple = pbcs ? false : Reggy.GetSimple();
+            bool dbAvailable = SqliteBase.IsDatabaseFolderAvailable(out _);
+            bool isFirstTimeSetup = (dbAvailable && _pm.IsEmpty()) || Reggy.GetWrappedVaultKey() == null;
+
+            bool simple = (pbcs || isFirstTimeSetup) ? false : Reggy.GetSimple();
+            if (isFirstTimeSetup && Reggy.GetSimple())
+                Reggy.SetSimple(false);
             simpleCheckbox.Checked = simple;
             ApplySimpleMode();
             UpdateDatabaseFolderMenuTooltip();
             UpdateBackupButtonTooltip();
 
             int editmode = Reggy.GetEditMode();
-            bool dbAvailable = SqliteBase.IsDatabaseFolderAvailable(out _);
 
             editCheckBox.CheckedChanged += editCheckBoxCheckedChanged; // register here even though the initial Checked assignment fires the event
             if (editmode == 1 || (dbAvailable && _pm.IsEmpty()))
@@ -511,8 +515,7 @@ namespace Pazzword_Manager
             }
             else
             {
-                bool dbAvailable = SqliteBase.IsDatabaseFolderAvailable(out _);
-                toolsBtn.Visible = showAdvanced || !dbAvailable;
+                toolsBtn.Visible = false;
             }
 
             UpdateToolsMenuItemStates();
@@ -655,12 +658,21 @@ namespace Pazzword_Manager
         {
             if (beanException != null)
             {
-                _status.Text(beanException.Message);
+                string errMsg = beanException.Message;
                 beanException = null;
                 masterPasswordTxt.Enabled = true;
                 decodeBtn.Enabled = true;
-                masterPasswordTxt.SelectAll();
-                masterPasswordTxt.Focus();
+
+                if (!SqliteBase.IsDatabaseFolderAvailable(out string missingFolder))
+                {
+                    PromptForMissingDatabaseFolder(missingFolder);
+                }
+                else
+                {
+                    _status.Text(errMsg);
+                    masterPasswordTxt.SelectAll();
+                    masterPasswordTxt.Focus();
+                }
                 return;
             }
 
@@ -1070,8 +1082,7 @@ namespace Pazzword_Manager
             continueStartupTimer.Stop();
             if (!SqliteBase.IsDatabaseFolderAvailable(out string missingFolder))
             {
-                _status.NoFlashText($"Database folder unavailable: {missingFolder} — reconnect drive or use Tools > Database Folder");
-                ApplySimpleMode();
+                PromptForMissingDatabaseFolder(missingFolder);
                 return;
             }
             bool hasWrapped = Reggy.GetWrappedVaultKey() != null;
@@ -1081,6 +1092,24 @@ namespace Pazzword_Manager
                 _status.FlashText("Enter your password (or Recovery Key) and hit Enter");
             else
                 _status.FlashText("Enter your login password and hit Enter");
+        }
+
+        private void PromptForMissingDatabaseFolder(string missingFolder)
+        {
+            string displayPath = SqliteBase.NormalizeFolderPath(missingFolder);
+            _status.NoFlashText($"Database folder unavailable: {displayPath}");
+
+            DialogResult dr = MessageBox.Show(
+                this,
+                $"The configured database folder is unavailable:\n\n{displayPath}\n\n" +
+                "Would you like to choose another database folder now?\n" +
+                "(Choose No if you just need to reconnect the drive first.)",
+                "Database Folder Unavailable",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+
+            if (dr == DialogResult.Yes)
+                databaseFolderBtn_Click(null, EventArgs.Empty);
         }
 
         void LaunchSite(string site)
@@ -1742,6 +1771,11 @@ namespace Pazzword_Manager
                 UpdateDatabaseFolderMenuTooltip();
                 UpdateBackupButtonTooltip();
                 ApplySimpleMode();
+                if (!_guiEnabled)
+                {
+                    masterPasswordTxt.Text = string.Empty;
+                    masterPasswordTxt.Focus();
+                }
                 _status.FlashText($"Database folder set to {selectedFolder}");
                 return;
             }
